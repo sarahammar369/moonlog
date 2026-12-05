@@ -56,12 +56,19 @@ svg{display:block;width:100%;height:auto}
 svg text{fill:var(--soft);font:12px var(--body)}
 .bar{display:grid;grid-template-columns:minmax(0,1fr) 2fr 28px;gap:10px;align-items:center;overflow-wrap:anywhere}
 .bar i{display:block;height:10px;background:var(--acc);border-radius:5px}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;text-align:center}
+.cal button{padding:4px 0;min-height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.2;font-variant-numeric:tabular-nums}
+.cal button.done{border-color:var(--acc);border-width:2px}
+.cal button.today{text-decoration:underline;font-weight:600}
+.cal button b{color:var(--acc)}
+.cal button[aria-pressed=true] b{color:inherit}
+.row select{width:auto}
 #msg{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--card);padding:10px 16px;border-radius:10px;max-width:90%;z-index:20}
 :root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0}[hidden]{display:none!important}
 </style></head><body>
 <header><div class="wrap">
 <div class="logo"><i></i>Moonlog</div>
-<nav><button data-go="dashboard">Dashboard</button><button data-go="journal">Journal</button></nav>
+<nav><button data-go="dashboard">Dashboard</button><button data-go="journal">Journal</button><button data-go="calendar">Calendar</button></nav>
 <button class="primary" data-go="new">Add dream</button>
 </div></header>
 <main class="wrap" id="app"><p>Opening your journal…</p></main>
@@ -119,6 +126,39 @@ function dashboard(){return `<h1>Dashboard</h1><div class="row">${[[7,"7 days"],
 <div class="panel">${tab=="chart"?`<div><h2>Your tracked dreams</h2><small>Dot colour is the most common dream colour.</small></div>${chart()}`:patterns()}</div>
 <div class="row"><button data-go="journal">See all dreams</button></div>`}
 
+let month=new Date(day(0).getFullYear(),day(0).getMonth(),1,12),picked=iso(day(0));
+function calendar(){const y=month.getFullYear(),m=month.getMonth(),n=new Date(y,m+1,0).getDate(),today=iso(day(0)),have=new Set(shown().map(d=>d.date));
+ let cells=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map(x=>`<small>${x}</small>`).join("")+"<span></span>".repeat(month.getDay()),count=0;
+ for(let i=1;i<=n;i++){const k=iso(new Date(y,m,i,12)),h=have.has(k);if(h)count++;
+ cells+=`<button data-day="${k}" class="${h?"done":""} ${k==today?"today":""}" aria-pressed="${k==picked}" aria-label="${nice(k)}${h?", dream recorded":""}"><span>${i}</span><b>${h?"✓":"&nbsp;"}</b></button>`}
+ const list=sorted().filter(d=>d.date==picked);
+ return `<h1>Calendar</h1><div class="panel"><div class="row between"><button data-month="-1" aria-label="Previous month">‹</button><h2>${month.toLocaleDateString("en",{month:"long",year:"numeric"})}</h2><button data-month="1" aria-label="Next month">›</button></div>
+<div class="cal">${cells}</div><small>${count} ${count==1?"day":"days"} with a dream this month</small></div>
+<h2>${nice(picked)}</h2>${list.length?list.map(d=>`<article class="panel dream"><h2 dir="auto">${esc(d.title)}</h2><p dir="auto" class="${openId==d.id?"":"clip"}">${esc(d.text)}</p><div class="row"><button data-open="${esc(d.id)}">${openId==d.id?"Close":"Read"}</button>${d.sample?"":`<button data-edit="${esc(d.id)}">Edit</button>`}</div></article>`).join(""):"<small>No dream recorded for this day.</small>"}
+${picked<=today?'<div class="row"><button data-act="addday">Add a dream for this day</button></div>':""}`}
+
+let claudeMic=null,rec=null,listening=false,target=null,lang="en-US",ended=null;
+try{lang=localStorage.getItem("moonlog-lang")||lang}catch{}
+const Speech=window.SpeechRecognition||window.webkitSpeechRecognition;
+const canSpeak=()=>claudeMic||(!window.claude?.use&&Speech);
+function addSpeech(t){if(!target||target!==draft||!t.trim())return;draft.text=(draft.text.trimEnd()+" "+t.trim()).trim();const el=$("#text");if(el)el.value=draft.text}
+function live(t){const el=$("#live");if(el)el.textContent=t}
+function micUI(){const b=$("#mic");if(b){b.textContent=listening?"Stop dictation":"Dictate";b.setAttribute("aria-pressed",listening)}if(!listening)live("")}
+function micOff(){listening=false;micUI();ended?.();ended=null}
+function listen(){const r=new Speech();rec=r;r.lang=lang;r.interimResults=true;r.continuous=false;
+ r.onresult=e=>{let part="";for(let i=e.resultIndex;i<e.results.length;i++){const x=e.results[i];if(x.isFinal)addSpeech(x[0].transcript);else part+=x[0].transcript}live(part)};
+ r.onerror=e=>{if(e.error=="no-speech"||e.error=="aborted")return;listening=false;toast(e.error=="not-allowed"?"Allow the microphone for this app, then try again.":e.error=="network"?"Dictation needs an internet connection.":"Dictation stopped. Try again.")};
+ r.onend=()=>{if(rec!==r)return;if(listening&&target===draft&&view=="new"){try{listen();return}catch{}}rec=null;micOff()};
+ r.start()}
+function startMic(){target=draft;listening=true;micUI();
+ const fail=()=>{micOff();toast("Dictation couldn't start. Check microphone permission.")};
+ if(claudeMic)claudeMic.start({language:lang.slice(0,2)}).catch(fail);else try{listen()}catch{rec=null;fail()}}
+function stopMic(){if(!listening&&!rec)return Promise.resolve();listening=false;micUI();
+ if(claudeMic)return claudeMic.stop().catch(()=>{});
+ return new Promise(res=>{if(!rec)return res();ended=res;rec.stop();setTimeout(res,2500)})}
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stopMic()});
+function micRow(){return canSpeak()?`<div class="row"><button type="button" id="mic" data-act="mic" aria-pressed="${listening}">${listening?"Stop dictation":"Dictate"}</button><select id="lang" aria-label="Dictation language"><option value="en-US" ${lang=="en-US"?"selected":""}>English</option><option value="ar-EG" ${lang=="ar-EG"?"selected":""}>العربية</option></select></div><small id="live" dir="auto" aria-live="polite"></small>`:"<small>Dictation isn't available here. You can use your keyboard's microphone instead.</small>"}
+
 function stats(){const l=shown();if(!l.length)return"";const first=l.map(d=>d.date).sort()[0],weeks=Math.max(1,((day(0)-parse(first))/864e5+1)/7);
  const wd=rank(l.map(d=>parse(d.date).toLocaleDateString("en",{weekday:"long"})))[0][0],mo=rank(l.map(d=>parse(d.date).toLocaleDateString("en",{month:"short",year:"numeric"})))[0][0];
  return `<div class="stats">${[["Tracked dreams",l.length],["Dreams per week",(l.length/weeks).toFixed(1)],["Dreamiest day",wd],["Dreamiest month",mo]].map(([a,b])=>`<div class="stat"><span>${a}</span><b>${b}</b></div>`).join("")}</div>`}
@@ -137,7 +177,7 @@ ${showF?`<div class="panel"><div class="grid">${input("f-q","Search words",f.q||
 
 const blank=()=>({id:"",title:"",text:"",date:iso(day(0)),color:"",emotion:"",mood:"",body:"",themes:"",people:"",places:"",weird:0});
 function form(){const d=draft;return `<h1>${d.id?"Edit dream":"New dream"}</h1><form class="panel" id="form" novalidate>
-${input("title","Title",d.title)}<div class="field"><label for="text">What happened?</label><textarea id="text" dir="auto">${esc(d.text)}</textarea></div>
+${input("title","Title",d.title)}<div class="field"><label for="text">What happened?</label><textarea id="text" dir="auto">${esc(d.text)}</textarea>${micRow()}</div>
 ${input("date","Date",d.date,"date")}
 ${group("Emotion",EMO.map(v=>chip("emotion",v,d.emotion==v)).join(""))}
 ${group("Mood",MOODS.map(v=>chip("mood",v,d.mood==v)).join(""))}
@@ -151,11 +191,15 @@ function render(){document.querySelectorAll("nav button").forEach(b=>b.setAttrib
  let n="";if(problem)n+=`<div class="note">${problem}</div>`;
  if(ready&&mode=="local")n+=`<div class="note">Dreams are being kept in this browser only. Clearing browser data erases them.</div>`;
  if(ready&&!dreams.length&&view!="new")n+=`<div class="note">These are example dreams. They disappear when you add your first one.</div>`;
- $("#app").innerHTML=!ready&&view!="new"?(problem?n:"<p>Opening your journal…</p>"):n+(view=="new"?form():view=="journal"?journal():dashboard())}
-function go(v){if(v=="new")draft=blank();view=v;confirmDel=null;render();scrollTo(0,0)}
+ $("#app").innerHTML=!ready&&view!="new"?(problem?n:"<p>Opening your journal…</p>"):n+(view=="new"?form():view=="journal"?journal():view=="calendar"?calendar():dashboard())}
+function go(v){stopMic();if(v=="new")draft=blank();view=v;confirmDel=null;render();scrollTo(0,0)}
 
 document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;const s=b.dataset;
  if(s.go)return go(s.go);
+ if(s.day){picked=s.day;return render()}
+ if(s.month){month=new Date(month.getFullYear(),month.getMonth()+ +s.month,1,12);const t=iso(day(0));picked=t.slice(0,7)==iso(month).slice(0,7)?t:iso(month);return render()}
+ if(s.act=="addday"){const k=picked;go("new");draft.date=k;return render()}
+ if(s.act=="mic")return listening?stopMic():startMic();
  if(s.k){const k=s.k,v=s.v;if(k=="range")range=+v;else if(k=="tab")tab=v;else if(view=="new"){draft[k]=String(draft[k])==v?(k=="weird"?0:""):(k=="weird"?+v:v)}else filters[k]=filters[k]==v?"":v;return render()}
  if(s.open){openId=openId==s.open?null:s.open;return render()}
  if(s.edit){const d=dreams.find(x=>x.id==s.edit);if(!d)return;draft={...d,themes:d.themes.join(", "),people:d.people.join(", "),places:d.places.join(", ")};view="new";render();return scrollTo(0,0)}
@@ -164,9 +208,10 @@ document.addEventListener("click",async e=>{const b=e.target.closest("button");i
  if(s.act=="import")$("#file").click();
  if(s.act=="export"){try{await dl.save({filename:"moonlog-backup.json",data:JSON.stringify(dreams)})}catch(x){if(x.code!="declined")toast("Couldn't download the backup.")}}});
 document.addEventListener("input",e=>{const t=e.target;if(t.dataset.f){filters[t.dataset.f]=t.value;$("#cards").innerHTML=cards()}else if(view=="new"&&draft&&t.id in draft)draft[t.id]=t.value});
-document.addEventListener("change",async e=>{if(e.target.id!="file"||!e.target.files[0])return;
+document.addEventListener("change",async e=>{if(e.target.id=="lang"){lang=e.target.value;try{localStorage.setItem("moonlog-lang",lang)}catch{}return stopMic()}if(e.target.id!="file"||!e.target.files[0])return;
  try{const a=JSON.parse(await e.target.files[0].text());let n=0;for(const r of a){const d=clean(r);if(!/^[\w-]+$/.test(d.id))continue;await put(d);n++}toast(`Restored ${n} dreams`)}catch{toast("Couldn't restore all of that file. Check it is a Moonlog backup.")}render()});
 document.addEventListener("submit",async e=>{e.preventDefault();if(saving||!ready)return;
+ await stopMic();
  if(!draft.title.trim()&&!draft.text.trim())return toast("Write a title or describe the dream first.");
  const list=s=>s.split(/[,،]/).map(x=>x.trim()).filter(Boolean),current=draft;
  const d=clean({...current,id:current.id||"d"+Date.now().toString(36)+Math.random().toString(36).slice(2,7),title:current.title.trim()||"Untitled dream",made:current.made||Date.now(),themes:list(current.themes),people:list(current.people),places:list(current.places)});
@@ -176,6 +221,7 @@ document.addEventListener("submit",async e=>{e.preventDefault();if(saving||!read
 function useLocal(){mode="local";try{dreams=(JSON.parse(localStorage.getItem("moonlog"))||[]).map(clean)}catch{dreams=[]}ready=true;render()}
 async function start(){
  if(!window.claude?.use){dl={save:async({filename,data})=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([data],{type:"application/json"}));a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}};return useLocal()}
+ claude.use("dictation").then(m=>{if(!m)return;claudeMic=m;m.onFinal(e=>addSpeech(e.text));m.onPartial(e=>live(e.text));m.onState(e=>{if(e.state=="idle")micOff()});if(view=="new")render()});
  dl=await claude.use("downloads");
  const [store,user]=await Promise.all([claude.use("db"),claude.use("user")]);
  const uid=store&&user?await user.id():null;
